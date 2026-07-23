@@ -17,7 +17,7 @@ jobs:
     runs-on: windows-latest   # matches build.ps1 (PowerShell, Windows paths); free for public repos
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Read version
         id: ver
@@ -34,9 +34,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if (gh release view "${{ steps.ver.outputs.tag }}" 2>$null) {
+          gh release view "${{ steps.ver.outputs.tag }}" 2>$null | Out-Null
+          if ($LASTEXITCODE -eq 0) {
             throw "Release ${{ steps.ver.outputs.tag }} already exists — bump VERSION."
           }
+          Write-Host "Tag ${{ steps.ver.outputs.tag }} is free."
+          exit 0   # 'not found' left $LASTEXITCODE=1; reset so the step passes
 
       - name: Setup .NET 10
         uses: actions/setup-dotnet@v4
