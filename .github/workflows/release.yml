@@ -1,0 +1,71 @@
+name: Release Core
+
+# Publishes a GitHub Release of the core (Nexus.Core + shared Nexus.API) whenever the
+# VERSION file changes on main — so the release flow is: edit VERSION, commit, push.
+# Also runnable by hand from the Actions tab (workflow_dispatch).
+on:
+  push:
+    branches: [main]
+    paths: ['VERSION']
+  workflow_dispatch: {}
+
+permissions:
+  contents: write        # needed to create the release and its tag
+
+jobs:
+  release:
+    runs-on: windows-latest   # matches build.ps1 (PowerShell, Windows paths); free for public repos
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Read version
+        id: ver
+        shell: pwsh
+        run: |
+          $v = (Get-Content VERSION -Raw).Trim()
+          if ($v -notmatch '^\d+\.\d+\.\d+$') { throw "VERSION must look like 1.2.3, got '$v'" }
+          "version=$v" >> $env:GITHUB_OUTPUT
+          "tag=v$v"    >> $env:GITHUB_OUTPUT
+          Write-Host "Releasing v$v"
+
+      - name: Abort if the tag already exists
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if (gh release view "${{ steps.ver.outputs.tag }}" 2>$null) {
+            throw "Release ${{ steps.ver.outputs.tag }} already exists — bump VERSION."
+          }
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Build core
+        shell: pwsh
+        run: ./build.ps1        # core only (no -Examples)
+
+      - name: Package
+        id: pkg
+        shell: pwsh
+        run: |
+          $zip = "Nexus-Core-v${{ steps.ver.outputs.version }}.zip"
+          # Zips the 'addons' folder so the archive root is addons\counterstrikesharp\...
+          Compress-Archive -Path build\addons -DestinationPath $zip -Force
+          "asset=$zip" >> $env:GITHUB_OUTPUT
+
+      - name: Create release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $notes = "Automated release of Nexus.Core + shared Nexus.API. " +
+                   "Unzip and upload the addons folder over game/csgo/addons on your server, " +
+                   "then follow docs/Installation.md: set FollowCS2ServerGuidelines=false in " +
+                   "configs/core.json and fill in the Database section of the core config."
+          gh release create "${{ steps.ver.outputs.tag }}" `
+            "${{ steps.pkg.outputs.asset }}" `
+            --title "Nexus Core ${{ steps.ver.outputs.tag }}" `
+            --notes "$notes"

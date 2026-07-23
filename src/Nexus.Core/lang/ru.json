@@ -1,0 +1,21 @@
+{
+  "core.announce.rankup": "{lime}{0}{default} получает ранг {green}{1}{default}!",
+  "core.announce.killstreak": "{lime}{0}{default} делает серию из {red}{1} убийств{default}!",
+  "core.announce.milestone.kills": "{lime}{0}{default} набирает {green}{1} киллов{default} на этом сервере!",
+  "core.announce.milestone.playtime": "{lime}{0}{default} отыграл {green}{1} часов{default} на этом сервере!",
+  "core.menu.title": "Меню",
+  "core.menu.empty": "{grey}В меню пока ничего нет.",
+  "core.settings.title": "Настройки",
+  "core.settings.none": "Настроек пока нет.",
+  "core.settings.loading": "Твои данные ещё загружаются, попробуй через пару секунд.",
+  "core.settings.on": "{lime}[ВКЛ]",
+  "core.settings.off": "{grey}[ВЫКЛ]",
+  "core.settings.clantag": "Ранг в TAB",
+  "core.chat.tag.all": "{white}[ВСЕ] ",
+  "core.chat.tag.dead": "{grey}[МЁРТВ] ",
+  "core.chat.tag.team.ct": "{lightblue}[КТ] ",
+  "core.chat.tag.team.t": "{yellow}[Т] ",
+  "core.chat.tag.team.spec": "{white}[НАБЛЮД] ",
+  "core.chat.tag.team.none": "{white}[БЕЗ КОМАНДЫ] ",
+  "core.chat.tag.separator": "{white}: "
+}

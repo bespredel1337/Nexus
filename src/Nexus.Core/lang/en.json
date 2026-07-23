@@ -1,0 +1,21 @@
+{
+  "core.announce.rankup": "{lime}{0}{default} has been promoted to {green}{1}{default}!",
+  "core.announce.killstreak": "{lime}{0}{default} is on a {red}{1}-kill streak{default}!",
+  "core.announce.milestone.kills": "{lime}{0}{default} has reached {green}{1} kills{default} on this server!",
+  "core.announce.milestone.playtime": "{lime}{0}{default} has played {green}{1} hours{default} on this server!",
+  "core.menu.title": "Menu",
+  "core.menu.empty": "{grey}Nothing available in the menu yet.",
+  "core.settings.title": "Settings",
+  "core.settings.none": "No settings are available yet.",
+  "core.settings.loading": "Your data is still loading, try again in a moment.",
+  "core.settings.on": "{lime}[ON]",
+  "core.settings.off": "{grey}[OFF]",
+  "core.settings.clantag": "Rank tag in TAB",
+  "core.chat.tag.all": "{white}[ALL] ",
+  "core.chat.tag.dead": "{grey}[DEAD] ",
+  "core.chat.tag.team.ct": "{lightblue}[CT] ",
+  "core.chat.tag.team.t": "{yellow}[T] ",
+  "core.chat.tag.team.spec": "{white}[SPEC] ",
+  "core.chat.tag.team.none": "{white}[UNASSIGNED] ",
+  "core.chat.tag.separator": "{white}: "
+}

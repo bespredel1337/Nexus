@@ -1,0 +1,7 @@
+{
+  "example.greet": "Welcome back! This is visit {green}#{0}{default} this season.",
+  "example.visits": "You have connected {green}{0}{default} time(s) this season.",
+  "example.setting.greet": "Greet me on join",
+  "example.menu.title": "Example: my visits",
+  "example.menu.count": "Visits this season: {0}"
+}

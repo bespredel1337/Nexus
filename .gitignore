@@ -1,0 +1,7 @@
+# Build artifacts
+bin/
+obj/
+build/
+*.user
+
+# Optional GeoIP database is bundled; nothing else to ignore here.
