@@ -5,6 +5,7 @@ using CounterStrikeSharp.API.Core;
 using CounterStrikeSharp.API.Core.Attributes;
 using CounterStrikeSharp.API.Core.Capabilities;
 using CounterStrikeSharp.API.Modules.Extensions;
+using CounterStrikeSharp.API.Modules.Memory;
 using CounterStrikeSharp.API.Modules.Timers;
 using Microsoft.Extensions.Logging;
 using MySqlConnector;
@@ -52,6 +53,9 @@ public sealed partial class NexusCorePlugin : BasePlugin, IPluginConfig<CoreConf
 	// Cached cs_gamerules, refreshed each map — used by the flashing-HTML-HUD fix in OnTick.
 	private CCSGameRules? _gameRules;
 
+	// Whether the HUD fix currently holds m_bGameRestart (see ApplyCenterHtmlPin).
+	private bool _gameRestartPinned;
+
 	public void OnConfigParsed(CoreConfig config) => Config = config;
 
 	public override void Load(bool hotReload)
@@ -93,7 +97,11 @@ public sealed partial class NexusCorePlugin : BasePlugin, IPluginConfig<CoreConf
 		});
 
 		// The gamerules entity is recreated every map, so the cached handle must be dropped.
-		RegisterListener<Listeners.OnMapStart>(_ => _gameRules = null);
+		RegisterListener<Listeners.OnMapStart>(_ =>
+		{
+			_gameRules = null;
+			_gameRestartPinned = false;
+		});
 
 		RegisterListener<Listeners.OnClientDisconnect>(slot =>
 		{
@@ -106,17 +114,9 @@ public sealed partial class NexusCorePlugin : BasePlugin, IPluginConfig<CoreConf
 		// so we push them every tick until they expire.
 		RegisterListener<Listeners.OnTick>(() =>
 		{
-			// Flashing-HTML-HUD fix. Re-sending center HTML every tick keeps it on screen, but
-			// on its own it *flickers*: each refresh restarts the client's fade. Parking the
-			// gamerules in the "restart" state pins the center channel so the client stops
-			// fading it — the standard fix for flickering HTML HUDs, and it also steadies menus
-			// and any module's center prints. Gated on RestartRoundTime so a genuine
-			// mp_restartgame countdown is never clobbered.
-			var gameRules = GameRules();
-			if (gameRules != null)
-				gameRules.GameRestart = gameRules.RestartRoundTime < Server.CurrentTime;
-
 			var now = DateTime.UtcNow;
+			var centerHtmlOnScreen = false;
+
 			foreach (var basePlayer in _playerManager.Players)
 			{
 				var player = (NexusPlayer)basePlayer;
@@ -144,7 +144,10 @@ public sealed partial class NexusCorePlugin : BasePlugin, IPluginConfig<CoreConf
 					continue;
 
 				controller.PrintToCenterHtml(html);
+				centerHtmlOnScreen = true;
 			}
+
+			ApplyCenterHtmlPin(centerHtmlOnScreen);
 		});
 
 		RegisterEventHandler<EventRoundEnd>((_, _) =>
@@ -299,6 +302,81 @@ public sealed partial class NexusCorePlugin : BasePlugin, IPluginConfig<CoreConf
 		_ => ex.Message,
 	};
 
+	/// <summary>
+	/// Flashing-HTML-HUD fix. Re-sending center HTML every tick keeps it on screen, but on its
+	/// own it *flickers*: each refresh restarts the client's fade. Parking the gamerules in the
+	/// "restart" state (m_bGameRestart) pins the center channel, so the client stops fading it.
+	///
+	/// That flag is game state, not a render hint: while it is set the engine never leaves
+	/// warmup and skips the first-round C4 hand-out, and the client draws "Match restarting
+	/// in N" whenever m_flRestartRoundTime is in the future — which is exactly what happens
+	/// after every round end. So it is pinned only while center HTML is actually on screen,
+	/// never during warmup, freeze time or a real restart countdown, and it is cleared again
+	/// the moment the HUD is gone. Clearing needs an explicit network state change: a bare
+	/// bool write is missed by the change detection and clients keep the last snapshot value.
+	/// </summary>
+	private void ApplyCenterHtmlPin(bool centerHtmlOnScreen)
+	{
+		var gameRules = GameRules();
+		if (gameRules == null)
+			return;
+
+		var pin = centerHtmlOnScreen
+			&& !gameRules.WarmupPeriod
+			&& !gameRules.FreezePeriod
+			&& gameRules.RestartRoundTime < Server.CurrentTime;
+
+		// While pinned the flag is re-asserted every tick: the engine writes it back.
+		if (!pin && !_gameRestartPinned)
+			return;
+
+		_gameRestartPinned = pin;
+		gameRules.GameRestart = pin;
+		MarkGameRulesFieldChanged(gameRules, "m_bGameRestart");
+	}
+
+	/// <summary>
+	/// Marks a CCSGameRules field as changed for networking. CCSGameRules is not a CBaseEntity,
+	/// so Utilities.SetStateChanged rejects it; replicate what the engine does itself:
+	/// NetworkStateChanged(gameRules + 8, fieldOffset).
+	/// </summary>
+	private static void MarkGameRulesFieldChanged(CCSGameRules gameRules, string fieldName)
+	{
+		const int chainOffset = 8;
+		var fieldOffset = Schema.GetSchemaOffset("CCSGameRules", fieldName);
+		if (fieldOffset < 0)
+			return;
+
+		NativeAPI.SchemaNetworkStateChanged(
+			gameRules.Handle + chainOffset,
+			(uint)fieldOffset,
+			0xFFFFFFFF,
+			0xFFFFFFFF);
+	}
+
+	/// <summary>Drop the center-HTML pin, leaving the gamerules the way the engine expects.</summary>
+	private void ReleaseCenterHtmlPin()
+	{
+		if (!_gameRestartPinned)
+			return;
+
+		_gameRestartPinned = false;
+
+		try
+		{
+			var gameRules = GameRules();
+			if (gameRules == null)
+				return;
+
+			gameRules.GameRestart = false;
+			MarkGameRulesFieldChanged(gameRules, "m_bGameRestart");
+		}
+		catch (NativeException)
+		{
+			// Map is unloading — nothing to restore into.
+		}
+	}
+
 	/// <summary>Lazily find and cache cs_gamerules; the cache is cleared on every map start.</summary>
 	private CCSGameRules? GameRules()
 	{
@@ -320,6 +398,9 @@ public sealed partial class NexusCorePlugin : BasePlugin, IPluginConfig<CoreConf
 
 	public override void Unload(bool hotReload)
 	{
+		// The HUD fix must not leave m_bGameRestart set behind on a live server.
+		ReleaseCenterHtmlPin();
+
 		// A database bootstrap may still be retrying if it never succeeded — stop it.
 		_dbRetryTimer?.Kill();
 		_dbRetryTimer = null;
