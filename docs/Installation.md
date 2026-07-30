@@ -85,10 +85,13 @@ You should see the core version, uptime, current season, registered modules and 
 Update safely:
 
 1. **Restart (recommended):** stop the server → replace files → start.
-2. **Hot update without changing `shared\Nexus.API.dll`:** `css_plugins unload` every module →
-   unload the core → replace the plugin DLLs → load the core → load the modules.
+2. **Hot update without changing `shared\Nexus.API.dll`:** `css_plugins unload` the plugin you are
+   replacing → replace its DLL → load it again. Modules re-attach to the core on their own, so
+   reloading the core does not mean reloading every module after it.
 3. **If `shared\Nexus.API.dll` changed:** full restart only. The host loads shared assemblies once
-   and cannot reload them.
+   and cannot reload them. A plugin built against a newer `Nexus.API` than the one on the server
+   will load and then fail to attach — it logs that it stays idle and names this as the likely
+   cause.
 
 ## Optional: GeoIP database
 

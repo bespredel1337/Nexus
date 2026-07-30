@@ -49,6 +49,19 @@ database, then calls `OnCoreAttached` (immediately if it was already up) — so 
 queries never run against a dead connection. Until then the module stays idle exactly as if the core
 were missing, and `CoreMissing` is `true`. No restart is needed when the database later comes up.
 
+### Load order and core reloads
+
+Load order does not matter. If the core is not there yet, your module waits and attaches by itself
+the moment the core loads. Reloading the core on a live server is handled the same way: every module
+gets `OnCoreDetached`, then `OnCoreAttached` again against the new instance, without being reloaded
+by hand.
+
+So **`OnCoreAttached` can run more than once** in one plugin lifetime, always paired with an
+`OnCoreDetached` before it. Undo everything in `OnCoreDetached` — a subscription or a registration
+left behind will be made twice. Anything created in `OnCoreAttached` must be rebuilt there, not
+cached from an earlier attach: the `CoreApi` handed to you the second time is a different object,
+and the old one is dead.
+
 ---
 
 ## INexusCoreApi
