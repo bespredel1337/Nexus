@@ -18,6 +18,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v5
+        with:
+          fetch-depth: 0        # full history and tags: the notes are built from the commit log
 
       - name: Read version
         id: ver
@@ -59,16 +61,21 @@ jobs:
           Compress-Archive -Path build\addons -DestinationPath $zip -Force
           "asset=$zip" >> $env:GITHUB_OUTPUT
 
+      - name: Build release notes
+        shell: pwsh
+        run: |
+          ./.github/release-notes.ps1 `
+            -Tag "${{ steps.ver.outputs.tag }}" `
+            -Repo "${{ github.repository }}" `
+            -OutFile release-notes.md
+          Get-Content release-notes.md | Write-Host
+
       - name: Create release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $notes = "Automated release of Nexus.Core + shared Nexus.API. " +
-                   "Unzip and upload the addons folder over game/csgo/addons on your server, " +
-                   "then follow docs/Installation.md: set FollowCS2ServerGuidelines=false in " +
-                   "configs/core.json and fill in the Database section of the core config."
           gh release create "${{ steps.ver.outputs.tag }}" `
             "${{ steps.pkg.outputs.asset }}" `
             --title "Nexus Core ${{ steps.ver.outputs.tag }}" `
-            --notes "$notes"
+            --notes-file release-notes.md
