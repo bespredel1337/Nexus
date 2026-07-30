@@ -1,9 +1,8 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+﻿// SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 besprede1 (github.com/bespredel1337)
 using CounterStrikeSharp.API;
 using CounterStrikeSharp.API.Core;
 using CounterStrikeSharp.API.Core.Attributes;
-using CounterStrikeSharp.API.Core.Capabilities;
 using CounterStrikeSharp.API.Modules.Extensions;
 using CounterStrikeSharp.API.Modules.Memory;
 using CounterStrikeSharp.API.Modules.Timers;
@@ -77,8 +76,12 @@ public sealed partial class NexusCorePlugin : BasePlugin, IPluginConfig<CoreConf
 
 		_api = new CoreApi(this, _db, _migrations, _playerManager, _placeholders, _seasons,
 			_eventBus, _playerSettings, _configWatch);
-		Capabilities.RegisterPluginCapability(
-			new PluginCapability<INexusCoreApi>(NexusCapabilities.Core), () => _api);
+		// Publishing goes through the shared locator instead of registering the capability
+		// directly: CounterStrikeSharp never withdraws a provider and always serves the first
+		// one, so a reloaded core would keep handing modules the dead instance (see NexusCore).
+		// The locator also re-attaches every module, so a core reload no longer needs the
+		// modules to be reloaded by hand.
+		NexusCore.PublishCore(_api);
 
 		RegisterBuiltinPlaceholders();
 		RegisterAnnouncer();
@@ -414,6 +417,11 @@ public sealed partial class NexusCorePlugin : BasePlugin, IPluginConfig<CoreConf
 		// the PlayerManager has nobody left to persist data for.
 		_playerManager.SaveAllBlocking(TimeSpan.FromSeconds(10));
 		_api.InvokeCoreUnloading(hotReload);
+
+		// After the modules have detached: the capability now resolves to null, so anything
+		// looking the core up sees "not installed" rather than this dead instance.
+		NexusCore.WithdrawCore(_api);
+
 		_geoIp.Dispose();
 	}
 

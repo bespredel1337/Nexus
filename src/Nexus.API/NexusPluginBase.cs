@@ -1,5 +1,6 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+﻿// SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 besprede1 (github.com/bespredel1337)
+
 using CounterStrikeSharp.API;
 using CounterStrikeSharp.API.Core;
 using CounterStrikeSharp.API.Core.Capabilities;
@@ -35,6 +36,10 @@ public abstract class NexusPluginBase : BasePlugin
 	private bool _coreAttached;
 	private IDisposable? _pendingReady;
 
+	// Subscription to NexusCore.CoreAvailable, kept so Unload can take it back off the static
+	// event (see Unload).
+	private Action<INexusCoreApi>? _coreAvailable;
+
 	private CCSGameRules? _gameRules;
 
 	public sealed override void Load(bool hotReload)
@@ -57,27 +62,57 @@ public abstract class NexusPluginBase : BasePlugin
 			return;
 		}
 
+		// Attach again whenever a core is published: the core may be loaded after this plugin,
+		// and reloading it on a live server replaces the instance. Without this the plugin would
+		// stay idle until it is reloaded by hand (see NexusCore for why the capability alone
+		// cannot be trusted across reloads).
+		_coreAvailable = api => AttachToCore(api, hotReload: true);
+		NexusCore.CoreAvailable += _coreAvailable;
+
+		INexusCoreApi? core;
 		try
 		{
-			CoreApi = new PluginCapability<INexusCoreApi>(NexusCapabilities.Core).Get()
-				?? throw new InvalidOperationException("capability is null");
+			core = new PluginCapability<INexusCoreApi>(NexusCapabilities.Core).Get();
 		}
 		catch (Exception)
 		{
+			// The capability was never registered at all — no core has ever been loaded.
+			core = null;
+		}
+
+		if (core == null)
+		{
 			CoreMissing = true;
-			Logger.LogCritical("Nexus.Core not found — {Plugin} stays idle. Install and load the core first.", ModuleName);
+			Logger.LogCritical("Nexus.Core not found — {Plugin} stays idle until the core is loaded.", ModuleName);
 			return;
 		}
 
-		if (CoreApi.ApiVersion != NexusCapabilities.ApiVersion)
+		AttachToCore(core, hotReload);
+	}
+
+	/// <summary>
+	/// Bind to a core instance: version check, unload subscription, then the deferred
+	/// OnCoreAttached once its database is up. Safe to call again for a replacement core —
+	/// whatever the previous one had wired up is undone first.
+	/// </summary>
+	private void AttachToCore(INexusCoreApi core, bool hotReload)
+	{
+		if (_unloaded)
+			return;
+
+		// A reload publishes the new core; drop anything still bound to the old one.
+		DetachCore();
+
+		if (core.ApiVersion != NexusCapabilities.ApiVersion)
 		{
 			CoreMissing = true;
 			Logger.LogCritical(
 				"Nexus.Core API version mismatch (core: {CoreVersion}, plugin expects: {PluginVersion}) — {Plugin} stays idle.",
-				CoreApi.ApiVersion, NexusCapabilities.ApiVersion, ModuleName);
+				core.ApiVersion, NexusCapabilities.ApiVersion, ModuleName);
 			return;
 		}
 
+		CoreApi = core;
 		CoreApi.CoreUnloading += OnCoreUnloadingInternal;
 
 		// Modules that own player data additionally announce themselves via RegisterModule;
@@ -100,7 +135,25 @@ public abstract class NexusPluginBase : BasePlugin
 			CoreMissing = false;
 			_coreAttached = true;
 			_pendingReady = null;
-			OnCoreAttached(hotReload);
+
+			try
+			{
+				OnCoreAttached(hotReload);
+			}
+			catch (Exception ex)
+			{
+				// A half-finished attach must not keep looking live. Commands, menus and hooks
+				// all gate on CoreMissing, and running them against fields the failed attach
+				// never assigned turns one error into an endless stream of NullReferenceExceptions.
+				// _coreAttached stays true so Unload still runs OnCoreDetached over whatever did
+				// get wired up. The commonest cause is a plugin built against a newer Nexus.API
+				// than the shared assembly on the server — hence the hint.
+				CoreMissing = true;
+				Logger.LogCritical(ex,
+					"{Plugin} failed to attach to Nexus.Core and stays idle. If this is a type or "
+					+ "method load error, the shared Nexus.API.dll is older than this plugin — update "
+					+ "it and restart the server.", ModuleName);
+			}
 		});
 
 		// Deferred (database still down): keep the handle so Unload can cancel the pending attach.
@@ -111,6 +164,15 @@ public abstract class NexusPluginBase : BasePlugin
 	public sealed override void Unload(bool hotReload)
 	{
 		_unloaded = true;
+
+		// The locator is static and lives in the shared assembly: a stranded handler would keep
+		// this instance alive forever and re-attach it on the next core load.
+		if (_coreAvailable != null)
+		{
+			NexusCore.CoreAvailable -= _coreAvailable;
+			_coreAvailable = null;
+		}
+
 		_configWatcher?.Dispose();
 		_configWatcher = null;
 		DetachCore();
