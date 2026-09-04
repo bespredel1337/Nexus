@@ -6,7 +6,7 @@
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 [![.NET 10](https://img.shields.io/badge/.NET-10.0-512BD4.svg)](https://dotnet.microsoft.com/)
-[![CounterStrikeSharp](https://img.shields.io/badge/CounterStrikeSharp-1.0.371-orange.svg)](https://github.com/roflmuffin/CounterStrikeSharp)
+[![CounterStrikeSharp](https://img.shields.io/badge/CounterStrikeSharp-1.0.373-orange.svg)](https://github.com/roflmuffin/CounterStrikeSharp)
 [![API v7](https://img.shields.io/badge/Nexus%20API-v7-success.svg)](docs/API-Reference.md)
 
 </div>
