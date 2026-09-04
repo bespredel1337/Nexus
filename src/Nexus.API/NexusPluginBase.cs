@@ -5,6 +5,7 @@ using CounterStrikeSharp.API;
 using CounterStrikeSharp.API.Core;
 using CounterStrikeSharp.API.Core.Capabilities;
 using CounterStrikeSharp.API.Core.Translations;
+using CounterStrikeSharp.API.Modules.Admin;
 using CounterStrikeSharp.API.Modules.Commands;
 using CounterStrikeSharp.API.Modules.Extensions;
 using Microsoft.Extensions.Logging;
@@ -311,6 +312,16 @@ public abstract class NexusPluginBase : BasePlugin
 		Reply(command, usageKey, $"{name} {usage}");
 		return false;
 	}
+
+	/// <summary>
+	/// True when the player holds ANY of the flags — the semantics config lists of flags always
+	/// mean ("immune if admin OR vip"). Do not reach for
+	/// AdminManager.PlayerHasPermissions(player, params flags) here: that overload requires EVERY
+	/// listed flag, which silently turns a two-entry list into an unreachable condition.
+	/// An empty list matches nobody.
+	/// </summary>
+	protected static bool HasAnyFlag(CCSPlayerController player, IEnumerable<string> flags) =>
+		flags.Any(flag => !string.IsNullOrWhiteSpace(flag) && AdminManager.PlayerHasPermissions(player, flag));
 
 	protected CCSGameRules? GameRules
 	{
