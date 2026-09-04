@@ -49,11 +49,18 @@ public sealed partial class NexusCorePlugin : BasePlugin, IPluginConfig<CoreConf
 	// Readiness itself lives on the CoreApi (modules gate on it too).
 	private CounterStrikeSharp.API.Modules.Timers.Timer? _dbRetryTimer;
 
-	// Cached cs_gamerules, refreshed each map — used by the flashing-HTML-HUD fix in OnTick.
-	private CCSGameRules? _gameRules;
+	// Cached cs_gamerules entity, refreshed each map — used by the center-HTML pin in OnTick.
+	private CCSGameRulesProxy? _gameRulesProxy;
 
 	// Whether the HUD fix currently holds m_bGameRestart (see ApplyCenterHtmlPin).
 	private bool _gameRestartPinned;
+
+	// Diagnostics for css_nexus_hud: which condition decided the last pin, how many ticks had
+	// center HTML up, and how often the flag was actually written and networked.
+	private string _pinGate = "no tick yet";
+	private string _hudSource = "none";
+	private long _hudTicks;
+	private long _pinWrites;
 
 	public void OnConfigParsed(CoreConfig config) => Config = config;
 
@@ -99,10 +106,11 @@ public sealed partial class NexusCorePlugin : BasePlugin, IPluginConfig<CoreConf
 			_playerManager.OnAuthorized(slot, steamId.SteamId64);
 		});
 
-		// The gamerules entity is recreated every map, so the cached handle must be dropped.
+		// The gamerules entity is recreated every map, so the cached handle and pin state
+		// always belong to one map only.
 		RegisterListener<Listeners.OnMapStart>(_ =>
 		{
-			_gameRules = null;
+			_gameRulesProxy = null;
 			_gameRestartPinned = false;
 		});
 
@@ -113,8 +121,8 @@ public sealed partial class NexusCorePlugin : BasePlugin, IPluginConfig<CoreConf
 			_playerManager.OnDisconnect(slot);
 		});
 
-		// Re-send active center-HTML messages: the client displays them only for an instant,
-		// so we push them every tick until they expire.
+		// Voice state and active center HTML are re-asserted every tick: the client displays a
+		// center-HTML message only for an instant, so we push it until it expires.
 		RegisterListener<Listeners.OnTick>(() =>
 		{
 			var now = DateTime.UtcNow;
@@ -123,12 +131,26 @@ public sealed partial class NexusCorePlugin : BasePlugin, IPluginConfig<CoreConf
 			foreach (var basePlayer in _playerManager.Players)
 			{
 				var player = (NexusPlayer)basePlayer;
+				var controller = player.Controller;
+				if (controller == null)
+					continue;
 
 				// Voice block: the engine occasionally resets voice flags, so the
 				// core re-asserts the mute while the flag is set (see INexusPlayer).
-				if (player.VoiceBlocked && player.Controller is { } muted
-					&& (muted.VoiceFlags & VoiceFlags.Muted) == 0)
-					muted.VoiceFlags |= VoiceFlags.Muted;
+				if (player.VoiceBlocked && (controller.VoiceFlags & VoiceFlags.Muted) == 0)
+					controller.VoiceFlags |= VoiceFlags.Muted;
+
+				// An open menu owns the center area — don't print over it (CounterStrikeSharp
+				// redraws the menu itself every tick, see CenterHtmlMenu.Display). It is still
+				// center HTML on screen, so it needs the pin just as much: counting it only when
+				// we are the one printing left menus flickering, which is the one HUD this
+				// server actually shows.
+				var menuOpen = CounterStrikeSharp.API.Modules.Menu.MenuManager.GetActiveMenu(controller) != null;
+				if (menuOpen)
+				{
+					centerHtmlOnScreen = true;
+					_hudSource = "menu";
+				}
 
 				var html = player.CenterHtml;
 				if (html == null)
@@ -140,14 +162,12 @@ public sealed partial class NexusCorePlugin : BasePlugin, IPluginConfig<CoreConf
 					continue;
 				}
 
-				// An open menu owns the center area — don't fight it (both re-print per tick).
-				var controller = player.Controller;
-				if (controller == null
-					|| CounterStrikeSharp.API.Modules.Menu.MenuManager.GetActiveMenu(controller) != null)
+				if (menuOpen)
 					continue;
 
 				controller.PrintToCenterHtml(html);
 				centerHtmlOnScreen = true;
+				_hudSource = "core message";
 			}
 
 			ApplyCenterHtmlPin(centerHtmlOnScreen);
@@ -311,50 +331,66 @@ public sealed partial class NexusCorePlugin : BasePlugin, IPluginConfig<CoreConf
 	/// "restart" state (m_bGameRestart) pins the center channel, so the client stops fading it.
 	///
 	/// That flag is game state, not a render hint: while it is set the engine never leaves
-	/// warmup and skips the first-round C4 hand-out, and the client draws "Match restarting
-	/// in N" whenever m_flRestartRoundTime is in the future — which is exactly what happens
-	/// after every round end. So it is pinned only while center HTML is actually on screen,
-	/// never during warmup, freeze time or a real restart countdown, and it is cleared again
-	/// the moment the HUD is gone. Clearing needs an explicit network state change: a bare
-	/// bool write is missed by the change detection and clients keep the last snapshot value.
+	/// warmup, and the client draws "Match restarting in N" whenever m_flRestartRoundTime is in
+	/// the future — which is exactly what happens after every round end. So it is pinned only
+	/// while center HTML is actually on screen, never during warmup or a restart countdown, and
+	/// it is cleared again the moment the HUD is gone. Clearing needs the proxy invalidated as
+	/// well: a bare bool write is missed by the change detection and clients keep the last
+	/// snapshot value.
 	/// </summary>
 	private void ApplyCenterHtmlPin(bool centerHtmlOnScreen)
 	{
-		var gameRules = GameRules();
-		if (gameRules == null)
+		var proxy = GameRulesProxy();
+		if (proxy?.GameRules is not { } gameRules)
+		{
+			_pinGate = "no gamerules";
 			return;
+		}
 
+		// The engine schedules a restart after every round end, and while m_flRestartRoundTime is
+		// in the future a set m_bGameRestart makes the client draw "Match restarting in N" over
+		// the screen (verified on the live server 2026-08-14 by pinning through that window —
+		// the banner showed up after every round). So the inter-round window stays unpinned and
+		// the menu flickers there; that is the cheaper of the two.
+		var restartPending = gameRules.RestartRoundTime >= Server.CurrentTime;
+
+		// Freeze time is deliberately NOT excluded. It was, out of fear for the first-round C4
+		// hand-out, but that came from a version where the pin was held unconditionally and
+		// forever — including through warmup, which is what actually broke the first round.
+		// Every published fix of this kind (Ghost's, Deana's) pins through freeze time; only
+		// warmup is worth gating, and that gate stays right below.
 		var pin = centerHtmlOnScreen
 			&& !gameRules.WarmupPeriod
-			&& !gameRules.FreezePeriod
-			&& gameRules.RestartRoundTime < Server.CurrentTime;
+			&& !restartPending;
 
-		// While pinned the flag is re-asserted every tick: the engine writes it back.
+		// Which condition decided it, for css_nexus_hud: from the outside every "no pin" looks
+		// identical, and the flicker question is exactly "does the pin run here or not".
+		if (centerHtmlOnScreen)
+			_hudTicks++;
+
+		_pinGate = !centerHtmlOnScreen ? "no center html on screen"
+			: gameRules.WarmupPeriod ? "warmup"
+			: restartPending ? "restart countdown"
+			: gameRules.FreezePeriod ? "pinned (freeze time)"
+			: "pinned";
+
+		// Never touch the flag unless this fix put it there: the engine owns it otherwise.
 		if (!pin && !_gameRestartPinned)
 			return;
 
 		_gameRestartPinned = pin;
-		gameRules.GameRestart = pin;
-		MarkGameRulesFieldChanged(gameRules, "m_bGameRestart");
-	}
 
-	/// <summary>
-	/// Marks a CCSGameRules field as changed for networking. CCSGameRules is not a CBaseEntity,
-	/// so Utilities.SetStateChanged rejects it; replicate what the engine does itself:
-	/// NetworkStateChanged(gameRules + 8, fieldOffset).
-	/// </summary>
-	private static void MarkGameRulesFieldChanged(CCSGameRules gameRules, string fieldName)
-	{
-		const int chainOffset = 8;
-		var fieldOffset = Schema.GetSchemaOffset("CCSGameRules", fieldName);
-		if (fieldOffset < 0)
+		// Act only on a real change, comparing against the live value rather than a cached
+		// bool — the engine writes the flag back on its own, and that has to be re-asserted.
+		// Networking it every tick re-sends the whole gamerules block, and the client redraws
+		// its center panel on every one of those: that IS the flicker this fix exists to
+		// remove (visible in rounds, absent during warmup, where the pin never runs).
+		if (gameRules.GameRestart == pin)
 			return;
 
-		NativeAPI.SchemaNetworkStateChanged(
-			gameRules.Handle + chainOffset,
-			(uint)fieldOffset,
-			0xFFFFFFFF,
-			0xFFFFFFFF);
+		gameRules.GameRestart = pin;
+		NexusGameRules.MarkChanged(proxy);
+		_pinWrites++;
 	}
 
 	/// <summary>Drop the center-HTML pin, leaving the gamerules the way the engine expects.</summary>
@@ -367,12 +403,12 @@ public sealed partial class NexusCorePlugin : BasePlugin, IPluginConfig<CoreConf
 
 		try
 		{
-			var gameRules = GameRules();
-			if (gameRules == null)
+			var proxy = GameRulesProxy();
+			if (proxy?.GameRules is not { GameRestart: true } gameRules)
 				return;
 
 			gameRules.GameRestart = false;
-			MarkGameRulesFieldChanged(gameRules, "m_bGameRestart");
+			NexusGameRules.MarkChanged(proxy);
 		}
 		catch (NativeException)
 		{
@@ -380,21 +416,22 @@ public sealed partial class NexusCorePlugin : BasePlugin, IPluginConfig<CoreConf
 		}
 	}
 
-	/// <summary>Lazily find and cache cs_gamerules; the cache is cleared on every map start.</summary>
-	private CCSGameRules? GameRules()
+	/// <summary>
+	/// Lazily find and cache the cs_gamerules entity; the cache is cleared on every map start,
+	/// and IsValid covers the window between a map ending and that listener running.
+	/// </summary>
+	private CCSGameRulesProxy? GameRulesProxy()
 	{
-		if (_gameRules != null)
-			return _gameRules;
-
 		try
 		{
-			return _gameRules = Utilities.FindAllEntitiesByDesignerName<CCSGameRulesProxy>("cs_gamerules")
-				.FirstOrDefault()?.GameRules;
+			if (_gameRulesProxy is { IsValid: true })
+				return _gameRulesProxy;
+
+			return _gameRulesProxy = NexusGameRules.FindProxy();
 		}
 		catch (NativeException)
 		{
-			// The entity system is not up yet (early startup or briefly during a map change);
-			// there are no game rules to read. null is treated as "not now".
+			_gameRulesProxy = null;
 			return null;
 		}
 	}

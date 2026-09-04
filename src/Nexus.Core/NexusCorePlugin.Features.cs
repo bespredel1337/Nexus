@@ -263,6 +263,32 @@ public sealed partial class NexusCorePlugin
 		});
 	}
 
+	/// <summary>
+	/// Center-HUD pin diagnostics. The anti-flicker pin is invisible from the outside: every
+	/// reason it does not run looks the same on screen, so "does it flicker because the pin is
+	/// on, or because it is off" cannot be answered by looking. Run this while the HUD is on
+	/// screen — in a live round and during warmup — and compare.
+	/// </summary>
+	[ConsoleCommand("css_nexus_hud", "Center-HUD pin diagnostics")]
+	[RequiresPermissions("@css/root")]
+	[CommandHelper(whoCanExecute: CommandUsage.CLIENT_AND_SERVER)]
+	public void OnHudCommand(CCSPlayerController? caller, CommandInfo command)
+	{
+		var gameRules = GameRulesProxy()?.GameRules;
+		if (gameRules == null)
+		{
+			command.ReplyToCommand($"{PlainPrefix} HUD pin: no gamerules entity right now");
+			return;
+		}
+
+		command.ReplyToCommand(
+			$"{PlainPrefix} HUD pin: {(_gameRestartPinned ? "ON" : "off")} | last gate: {_pinGate}"
+			+ $" | last source: {_hudSource} | ticks with HUD: {_hudTicks} | flag writes: {_pinWrites}");
+		command.ReplyToCommand(
+			$"{PlainPrefix} GameRules: m_bGameRestart={gameRules.GameRestart} warmup={gameRules.WarmupPeriod}"
+			+ $" freeze={gameRules.FreezePeriod} restartIn={gameRules.RestartRoundTime - Server.CurrentTime:0.0}s");
+	}
+
 	private static string FormatSpan(TimeSpan span) =>
 		span.TotalHours >= 1 ? $"{(int)span.TotalHours}h {span.Minutes}m" : $"{span.Minutes}m {span.Seconds}s";
 

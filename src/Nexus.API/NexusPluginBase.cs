@@ -41,13 +41,15 @@ public abstract class NexusPluginBase : BasePlugin
 	// event (see Unload).
 	private Action<INexusCoreApi>? _coreAvailable;
 
-	private CCSGameRules? _gameRules;
+	// The proxy is cached, not the rules object it points at: writers need the proxy anyway
+	// (see NexusGameRules), and a stale entity can at least be spotted through IsValid.
+	private CCSGameRulesProxy? _gameRulesProxy;
 
 	public sealed override void Load(bool hotReload)
 	{
 		RegisterListener<Listeners.OnMapStart>(_ =>
 		{
-			_gameRules = null;
+			_gameRulesProxy = null;
 			OnMapStarted();
 		});
 
@@ -323,22 +325,43 @@ public abstract class NexusPluginBase : BasePlugin
 	protected static bool HasAnyFlag(CCSPlayerController player, IEnumerable<string> flags) =>
 		flags.Any(flag => !string.IsNullOrWhiteSpace(flag) && AdminManager.PlayerHasPermissions(player, flag));
 
+	/// <summary>
+	/// The cs_gamerules entity, cached for the map. Needed to network a rules change — see
+	/// NexusGameRules.MarkChanged. Callers treat null as "unknown / not now".
+	/// </summary>
+	protected CCSGameRulesProxy? GameRulesProxy
+	{
+		get
+		{
+			try
+			{
+				// The cache is dropped on every map start; IsValid catches the window between a
+				// map ending and that listener running, when ticks still reach the plugin.
+				if (_gameRulesProxy is { IsValid: true })
+					return _gameRulesProxy;
+
+				return _gameRulesProxy = NexusGameRules.FindProxy();
+			}
+			catch (NativeException)
+			{
+				_gameRulesProxy = null;
+				return null;
+			}
+		}
+	}
+
 	protected CCSGameRules? GameRules
 	{
 		get
 		{
-			if (_gameRules != null)
-				return _gameRules;
-
 			try
 			{
-				return _gameRules = Utilities.FindAllEntitiesByDesignerName<CCSGameRulesProxy>("cs_gamerules")
-					.FirstOrDefault()?.GameRules;
+				return GameRulesProxy?.GameRules;
 			}
 			catch (NativeException)
 			{
 				// The entity system is not up yet (early startup, or briefly during a map change),
-				// so there are no game rules to read. Callers treat null as "unknown / not now".
+				// so there are no game rules to read.
 				return null;
 			}
 		}

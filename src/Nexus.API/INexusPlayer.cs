@@ -57,6 +57,6 @@ public interface INexusPlayer
 	/// <summary>Print a chat line to the player.</summary>
 	void Print(string message);
 
-	/// <summary>Center-of-screen HTML message (re-sent by the core every tick until it expires).</summary>
+	/// <summary>Center-of-screen HTML message re-sent by the core until the requested duration expires.</summary>
 	void PrintCenter(string html, float durationSeconds = 5f);
 }
