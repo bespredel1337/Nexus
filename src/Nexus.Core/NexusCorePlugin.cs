@@ -19,7 +19,7 @@ namespace Nexus.Core;
 public sealed partial class NexusCorePlugin : BasePlugin, IPluginConfig<CoreConfig>
 {
 	public override string ModuleName => "Nexus | Core";
-	public override string ModuleVersion => "1.0.2";
+	public override string ModuleVersion => "1.1.0";
 	public override string ModuleAuthor => "Nexus";
 	public override string ModuleDescription => "Modular core: players, database, seasons, placeholders, clan tags, event bus";
 
