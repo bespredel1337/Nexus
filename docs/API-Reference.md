@@ -12,6 +12,7 @@ page documents the public surface. For a runnable walkthrough see
 - [Menus & settings](#menus--settings) — shared UI records.
 - [Migrations](#migrations)
 - [Colour tags](#colour-tags)
+- [Game rules](#game-rules) — networking a change written into `CCSGameRules`.
 - [Threading](#threading)
 
 ---
@@ -41,6 +42,14 @@ defers your start until the database is ready, and detaches cleanly on core or p
 | `bool IsWarmup()` | True during warmup. |
 | `bool IsHalftime()` | True during the halftime intermission. |
 | `int ConnectedPlayerCount()` | Connected non-HLTV players, bots included. |
+| `bool HasAnyFlag(controller, IEnumerable<string> flags)` | True when the player holds **any** of the flags. Use this for config lists of admin flags — see the note below. |
+| `CCSGameRules? GameRules` | The live game rules, cached for the map. `null` means "unknown / not now" (the entity system is not up). |
+| `CCSGameRulesProxy? GameRulesProxy` | The `cs_gamerules` entity behind those rules. Needed only to **network** a change — see [Game rules](#game-rules). |
+
+`HasAnyFlag` exists because a list of flags in a config always means "immune if admin **or** vip".
+Do not reach for `AdminManager.PlayerHasPermissions(player, params flags)`: that overload requires
+**every** listed flag, which silently turns a two-entry list into an unreachable condition. An empty
+list matches nobody.
 
 ### Why `OnCoreAttached`, not `Load`
 
@@ -266,6 +275,41 @@ Common ones: `{default}`, `{white}`, `{grey}`, `{red}`, `{lightred}`, `{darkred}
 - `ChatLine(string)` — colorize and prefix a leading space (the client ignores a colour code that
   is the first character of a line).
 - `StripColorTags(string)` — drop tags instead of resolving them (for console and center-HTML).
+
+---
+
+## Game rules
+
+`static class NexusGameRules`
+
+`CCSGameRules` is **not an entity**. It hangs off the `CCSGameRulesProxy` entity, and only that proxy
+is networked — so writing a field updates the server-side value while every client keeps the last
+snapshot. The change has to be announced separately.
+
+| Member | Description |
+|---|---|
+| `CCSGameRulesProxy? FindProxy()` | The `cs_gamerules` entity, or `null` while the entity system is not up. `NexusPluginBase.GameRulesProxy` caches this for you per map. |
+| `void MarkChanged(CCSGameRulesProxy proxy)` | Push game-rules state to the clients. Call after writing any `CCSGameRules` field the clients must see. |
+
+```csharp
+if (GameRulesProxy is { } proxy && proxy.GameRules is { } rules)
+{
+    rules.GameRestart = true;
+    NexusGameRules.MarkChanged(proxy);
+}
+```
+
+> **Do not hand-roll this.** The obvious-looking alternative is
+> `NativeAPI.SchemaNetworkStateChanged(rules.Handle + 8, offset, …)`, which you will find in older
+> plugins. That call wants the `CNetworkVarChainer` inside `CCSGameRules` (schema field
+> `__m_pChainEntity`); `+ 8` is `m_szQuestName`, a plain `char[128]`. The engine then dereferences
+> whatever that string happens to contain as a chainer, and the server crashes at random.
+> `MarkChanged` invalidates the proxy instead — which is what the game does for nested rules itself,
+> hardcodes no offset, and costs one extra field in the snapshot.
+
+Announce a change **only when the value actually changed**. Invalidating the proxy every tick
+re-sends the whole game-rules block, and clients redraw their center panel on each one — that alone
+is a visible flicker.
 
 ---
 
