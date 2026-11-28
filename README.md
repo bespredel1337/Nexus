@@ -6,8 +6,8 @@
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 [![.NET 10](https://img.shields.io/badge/.NET-10.0-512BD4.svg)](https://dotnet.microsoft.com/)
-[![CounterStrikeSharp](https://img.shields.io/badge/CounterStrikeSharp-1.0.373-orange.svg)](https://github.com/roflmuffin/CounterStrikeSharp)
-[![API v7](https://img.shields.io/badge/Nexus%20API-v7-success.svg)](docs/API-Reference.md)
+[![CounterStrikeSharp](https://img.shields.io/badge/CounterStrikeSharp-1.0.380-orange.svg)](https://github.com/roflmuffin/CounterStrikeSharp)
+[![API v8](https://img.shields.io/badge/Nexus%20API-v8-success.svg)](docs/API-Reference.md)
 
 </div>
 
@@ -30,12 +30,15 @@ the core does that once — and does it carefully:
   `PlayerPunishedEvent`, …) without referencing each other.
 - **Shared UI.** One `!menu` root and one `!settings` menu that any module can add entries to,
   rendered as center-HTML or chat.
+- **World text and Panorama HUDs.** A shared, owner-scoped `point_worldtext` renderer and a
+  `custom_hud_layout` panel layer on CounterStrikeSharp's own API — no signatures to re-derive
+  after a CS2 update.
 - **Hot config reload.** The core watches the whole config tree and hands each plugin its own
   reload — no restart, and it says in the log when something genuinely needs one.
 
 > **Scope of this release.** This repository ships the **core (`Nexus.Core`) and the shared API
 > (`Nexus.API`)** plus a fully-worked [example module](examples/Nexus.Example). The ranks, stats,
-> admin and VIP modules are not part of this release yet. The API is versioned (`ApiVersion = 7`)
+> admin and VIP modules are not part of this release yet. The API is versioned (`ApiVersion = 8`)
 > so modules built against it stay compatible.
 
 ## Requirements

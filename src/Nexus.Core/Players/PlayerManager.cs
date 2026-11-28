@@ -128,20 +128,128 @@ public sealed class PlayerManager
 
 	// ---------------------------------------------------------------- connect
 
+	// Final saves still running, per SteamID. A fast reconnect must not read the database before
+	// the previous session has written to it.
+	private readonly ConcurrentDictionary<ulong, Task> _finalSaves = new();
+
+	/// <summary>
+	/// The client is in the server (put in server / connect full). Registers the session from the
+	/// SteamID the client claims instead of waiting for Steam's validation, which on a fast
+	/// reconnect takes seconds — the player would be in game with no data meanwhile. The session
+	/// writes nothing to the database until <see cref="OnAuthorized"/> confirms the SteamID.
+	/// Admin rights are not the core's business and keep waiting for validation.
+	/// </summary>
+	public void OnConnected(int slot)
+	{
+		var controller = Utilities.GetPlayerFromSlot(slot);
+		if (controller is not { IsValid: true } || controller.IsBot || controller.IsHLTV)
+			return;
+
+		// Already validated (a slow join), or the engine has not filled the SteamID yet.
+		if (controller.AuthorizedSteamID != null || controller.SteamID == 0)
+			return;
+
+		Register(slot, controller.SteamID, controller.PlayerName, validated: false, quietLoad: false);
+	}
+
+	/// <summary>Steam has validated the SteamID: confirms the session registered at connect, or registers one now.</summary>
 	public void OnAuthorized(int slot, ulong steamId, bool quietLoad = false)
 	{
 		var controller = Utilities.GetPlayerFromSlot(slot);
 		if (controller is not { IsValid: true } || controller.IsBot || controller.IsHLTV)
 			return;
 
-		if (_players.ContainsKey(steamId))
+		if (_players.TryGetValue(steamId, out var own) && own.Slot == slot)
+		{
+			Validate(own);
+			return;
+		}
+
+		foreach (var current in _players.Values.Where(p => p.Slot == slot && !p.Disconnected).ToList())
+		{
+			if (current.Validated)
+			{
+				// A confirmed player who left this slot without a disconnect reaching us: a real
+				// session of someone else, saved like any other.
+				EndSession(current, save: true);
+				continue;
+			}
+
+			// Registered at connect from a claimed SteamID that Steam did not confirm: nothing of
+			// that session may reach the database.
+			_logger.LogWarning("Slot {Slot} claimed SteamID {Claimed} but Steam validated {Validated}; dropping the early session",
+				slot, current.SteamId, steamId);
+			EndSession(current, save: false);
+		}
+
+		Register(slot, steamId, controller.PlayerName, validated: true, quietLoad);
+	}
+
+	/// <summary>
+	/// Confirms a session registered at connect. Its load skipped the name/last_seen update, so it
+	/// is done now — last_seen is what the inactive-player purge goes by.
+	/// </summary>
+	private void Validate(NexusPlayer player)
+	{
+		if (player.Validated)
 			return;
 
-		var player = new NexusPlayer(steamId, slot, TrimName(controller.PlayerName)) { QuietLoad = quietLoad };
+		player.Validated = true;
+		_ = Task.Run(async () =>
+		{
+			try
+			{
+				await using var connection = await _db.OpenAsync();
+				await connection.ExecuteAsync("""
+					INSERT INTO nexus_players (steam_id, name)
+					VALUES (@SteamId, @Name)
+					ON DUPLICATE KEY UPDATE name = VALUES(name), last_seen = CURRENT_TIMESTAMP
+					""", new { player.SteamId, player.Name });
+			}
+			catch (Exception ex)
+			{
+				_logger.LogError(ex, "last_seen update on validation failed for {SteamId}", player.SteamId);
+			}
+		});
+	}
+
+	private void Register(int slot, ulong steamId, string name, bool validated, bool quietLoad)
+	{
+		if (_players.TryGetValue(steamId, out var existing))
+		{
+			if (existing.Slot == slot)
+			{
+				if (validated)
+					Validate(existing);
+				return;
+			}
+
+			// The same account is still registered on another slot: that connection is dead
+			// (game crash, timeout) and the engine has not dropped it yet. The new one wins —
+			// ignoring it would leave the player unloaded for the whole session.
+			_logger.LogInformation("SteamID {SteamId} reconnected on slot {Slot} while still registered on slot {OldSlot}; closing the old session",
+				steamId, slot, existing.Slot);
+			EndSession(existing, save: existing.Validated);
+		}
+
+		var player = new NexusPlayer(steamId, slot, TrimName(name)) { QuietLoad = quietLoad, Validated = validated };
 		_players[steamId] = player;
 		_playersSnapshot = null;
 
-		_ = Task.Run(() => LoadAsync(player));
+		var previousSave = _finalSaves.GetValueOrDefault(steamId) ?? Task.CompletedTask;
+		_ = Task.Run(async () =>
+		{
+			try
+			{
+				await previousSave;
+			}
+			catch
+			{
+				// SavePlayerAsync logs its own failures; the new session loads either way.
+			}
+
+			await LoadAsync(player);
+		});
 	}
 
 	private async Task LoadAsync(NexusPlayer player)
@@ -153,11 +261,18 @@ public sealed class PlayerManager
 			{
 				await using var connection = await _db.OpenAsync();
 
-				await connection.ExecuteAsync("""
-					INSERT INTO nexus_players (steam_id, name)
-					VALUES (@SteamId, @Name)
-					ON DUPLICATE KEY UPDATE name = VALUES(name), last_seen = CURRENT_TIMESTAMP
-					""", new { player.SteamId, player.Name });
+				// An unvalidated session only makes sure the row exists; the name and last_seen
+				// are written by the first save after validation.
+				await connection.ExecuteAsync(player.Validated
+					? """
+						INSERT INTO nexus_players (steam_id, name)
+						VALUES (@SteamId, @Name)
+						ON DUPLICATE KEY UPDATE name = VALUES(name), last_seen = CURRENT_TIMESTAMP
+						"""
+					: """
+						INSERT IGNORE INTO nexus_players (steam_id, name)
+						VALUES (@SteamId, @Name)
+						""", new { player.SteamId, player.Name });
 
 				var settingsJson = await connection.QuerySingleOrDefaultAsync<string>(
 					"SELECT data FROM nexus_settings WHERE steam_id = @SteamId", new { player.SteamId });
@@ -221,7 +336,12 @@ public sealed class PlayerManager
 
 	public void OnDisconnect(int slot)
 	{
-		var player = GetBySlot(slot);
+		// The session of the controller that is leaving — the slot alone is ambiguous while a dead
+		// connection's session still sits on it.
+		var leaving = Utilities.GetPlayerFromSlot(slot);
+		var player = leaving is { IsValid: true } && leaving.SteamID != 0 && _players.TryGetValue(leaving.SteamID, out var own) && own.Slot == slot
+			? own
+			: GetBySlot(slot);
 		if (player == null)
 			return;
 
@@ -230,18 +350,28 @@ public sealed class PlayerManager
 		if (controller != null)
 			player.Name = TrimName(controller.PlayerName);
 
+		// A session Steam never validated leaves nothing behind in the database.
+		EndSession(player, save: player.Validated);
+	}
+
+	/// <summary>Takes a session out of the registry and runs its final save (when allowed) and module eviction.</summary>
+	private void EndSession(NexusPlayer player, bool save)
+	{
 		if (player.IsLoaded)
 			SafeEvent.Invoke(PlayerUnloaded, player, nameof(PlayerUnloaded), _logger);
 
 		player.Disconnected = true;
-		_players.TryRemove(player.SteamId, out _);
+
+		// Only this instance: a newer session of the same SteamID may already be registered.
+		_players.TryRemove(new KeyValuePair<ulong, NexusPlayer>(player.SteamId, player));
 		_playersSnapshot = null;
 
 		var modules = ModulesSnapshot();
-		_ = Task.Run(async () =>
+		var finalSave = Task.Run(async () =>
 		{
 			// Final save: persist all modules regardless of dirty flags.
-			await SavePlayerAsync(player, modules, force: true);
+			if (save)
+				await SavePlayerAsync(player, modules, force: true);
 
 			Server.NextWorldUpdate(() =>
 			{
@@ -263,6 +393,12 @@ public sealed class PlayerManager
 				}
 			});
 		});
+
+		// A reconnect of this SteamID loads only after this save (and any still running before it) is done.
+		var steamId = player.SteamId;
+		var pending = _finalSaves.AddOrUpdate(steamId, finalSave, (_, previous) => Task.WhenAll(previous, finalSave));
+		_ = pending.ContinueWith(done => _finalSaves.TryRemove(new KeyValuePair<ulong, Task>(steamId, done)),
+			TaskScheduler.Default);
 	}
 
 	// ------------------------------------------------------------------ save
@@ -293,7 +429,9 @@ public sealed class PlayerManager
 
 	private async Task SavePlayerAsync(NexusPlayer player, INexusModule[] modules, bool force)
 	{
-		if (!player.IsLoaded)
+		// Unvalidated sessions keep their changes in memory; the first flush after Steam confirms
+		// the SteamID writes them (the dirty flags stay set until then).
+		if (!player.IsLoaded || !player.Validated)
 			return;
 
 		try

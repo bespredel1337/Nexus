@@ -1,0 +1,7 @@
+<Project>
+  <ItemGroup>
+    <!-- System.Threading.Timer collides with CounterStrikeSharp's Timer. Must live in .targets:
+         the SDK adds the implicit usings after Directory.Build.props is read. -->
+    <Using Remove="System.Threading" />
+  </ItemGroup>
+</Project>

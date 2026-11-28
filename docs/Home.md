@@ -25,7 +25,7 @@ placeholders, an event bus and shared menus — so each module only writes its o
 ```
 
 - **`Nexus.API`** — the contract. A single assembly the host loads once into `shared/`, so the
-  core and every module share the same interface types. Its `ApiVersion` (currently **7**) is
+  core and every module share the same interface types. Its `ApiVersion` (currently **8**) is
   checked at load: a module built against a different version stays idle instead of crashing.
 - **`Nexus.Core`** — the engine. Owns the MySQL connection, runs migrations, tracks seasons,
   batches saves, resolves placeholders, dispatches events and renders the shared menus. It exposes
@@ -36,8 +36,10 @@ placeholders, an event bus and shared menus — so each module only writes its o
 
 ## The player lifecycle
 
-1. A player authorizes → the core creates an `INexusPlayer` and calls every module's
-   `LoadPlayerAsync` on a background thread with an open connection.
+1. A player connects → the core creates an `INexusPlayer` from the SteamID the client claims and
+   calls every module's `LoadPlayerAsync` on a background thread with an open connection. Nothing is
+   saved for the session until Steam validates that SteamID; a session Steam rejects is dropped
+   without a write.
 2. Once all modules have loaded → `IsLoaded` becomes true and the `PlayerLoaded` event fires on
    the main thread.
 3. During play a module mutates its own cache and calls `player.MarkDirty(ModuleId)`.

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 besprede1 (github.com/bespredel1337)
+using System.Threading;
 using System.Collections.Concurrent;
 using CounterStrikeSharp.API.Core;
 using MaxMind.GeoIP2;

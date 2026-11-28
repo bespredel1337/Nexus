@@ -13,6 +13,8 @@ page documents the public surface. For a runnable walkthrough see
 - [Migrations](#migrations)
 - [Colour tags](#colour-tags)
 - [Game rules](#game-rules) — networking a change written into `CCSGameRules`.
+- [World text](#world-text) — floating text in the world, scoped to your plugin.
+- [Panorama HUD](#panorama-hud) — `custom_hud_layout` panels driven from the server.
 - [Threading](#threading)
 
 ---
@@ -29,6 +31,7 @@ defers your start until the database is ready, and detaches cleanly on core or p
 |---|---|
 | `INexusCoreApi CoreApi` | The core. Valid from `OnCoreAttached` until `OnCoreDetached`. |
 | `bool CoreMissing` | `true` when the core is absent or has unloaded, or while waiting for the database. Guard game logic with it. |
+| `virtual bool RequiresDatabaseReady` | Default `true`. Override with `false` in a module that has no data of its own: `OnCoreAttached` then runs as soon as the core is present instead of waiting for the database. Anything that does reach the database must still check `CoreApi.DatabaseReady`. |
 | `void OnPluginLoad(bool hotReload)` | Plugin-specific load (replaces overriding `Load`). Runs before the core is attached. |
 | `void OnPluginUnload(bool hotReload)` | Plugin-specific unload, after the core is detached. |
 | **`void OnCoreAttached(bool hotReload)`** | **The module's real start.** The core is present and its database is ready. Run migrations, register the module, subscribe, register settings/menus here. Abstract — you must implement it. |
@@ -90,6 +93,7 @@ var core = new PluginCapability<INexusCoreApi>(NexusCapabilities.Core).Get()!;
 | `int CurrentSeasonId` | Id of the active season. |
 | `int ApiVersion` | Core API version, checked against `NexusCapabilities.ApiVersion` at load. |
 | `string ChatPrefix` | Global chat prefix (with `{color}` tags). |
+| `INexusWorldTextProvider WorldText` | The shared world text renderer — see [World text](#world-text). Game thread only. |
 | `bool DatabaseReady` | True once the DB is up and migrations/season are loaded. `NexusPluginBase` gates `OnCoreAttached` on this, so most modules never read it. |
 | `IDisposable WhenDatabaseReady(Action onReady)` | Run `onReady` on the main thread as soon as the DB is ready (immediately if it already is). Fires at most once; dispose to cancel a pending wait. |
 
@@ -177,7 +181,15 @@ reasoning.
 
 ## INexusPlayer
 
-An online player, from authorize to disconnect. Access on the **main thread** unless noted.
+An online player, from connect to disconnect. Access on the **main thread** unless noted.
+
+The session is registered as soon as the client is in the server, from the SteamID the client
+claims, so module data is there without waiting seconds for Steam's validation on a fast
+reconnect. Until Steam confirms that SteamID nothing is written for the player: `SavePlayerAsync`
+is not called and changes stay dirty in memory, then go out with the first save after
+validation. If Steam validates a different SteamID on that slot, the early session is unloaded
+(`OnPlayerUnloaded` runs as usual) and dropped without a save. A reconnect loads only after the
+previous session's final save has finished, so `LoadPlayerAsync` never reads stale rows.
 
 | Member | Description |
 |---|---|
@@ -310,6 +322,77 @@ if (GameRulesProxy is { } proxy && proxy.GameRules is { } rules)
 Announce a change **only when the value actually changed**. Invalidating the proxy every tick
 re-sends the whole game-rules block, and clients redraw their center panel on each one — that alone
 is a visible flicker.
+
+---
+
+## World text
+
+`INexusWorldTextProvider CoreApi.WorldText` → `INexusWorldTextApi ForPlugin(IPlugin owner)`
+
+A `point_worldtext` renderer owned by the core, so every plugin shares one implementation and
+texts are cleaned up properly when a module reloads. Each plugin gets its own **scope**: ids are
+unknown to every other scope, and `RemoveAll` removes only that plugin's texts. Scopes are keyed by
+`ModuleName`, so the same plugin gets the same scope back after a hot reload. Everything runs on the
+**game thread**; ids expire at map end or when the core unloads.
+
+| Member | Description |
+|---|---|
+| `int AddWorldText(placement, TextLine or List<TextLine>, Vector, QAngle)` | Spawn a text at a world position and angle. Multi-line texts stack top to bottom in list order. Arguments are copied at the call. |
+| `int AddWorldTextAtPlayer(player, placement, TextLine or List<TextLine>)` | Spawn a text at the player — at their feet for `Floor`, at their position for `Wall` — 15 units out in the direction they face. |
+| `void UpdateWorldText(int id, TextLine? or List<TextLine>?)` | Re-apply text and styling. A `TextLine` is read only when passed in, so mutating one afterwards does nothing until this is called. |
+| `void TeleportWorldText(int id, Vector, QAngle)` | Move an existing text. |
+| `List<CPointWorldText>? GetWorldTextLineEntities(int id)` | The entities behind a text, one per line. |
+| `void RemoveWorldText(int id)` / `void RemoveAll()` | Remove one text, or every text of this scope. |
+
+`TextPlacement` is `Wall` (upright) or `Floor` (flat). `TextLine` carries the text and its style —
+color, font, size, scale, justification, reorientation and an optional background panel. Numeric
+fields are **clamped** to their documented ranges rather than rejected, and text longer than 512
+UTF-8 bytes is truncated on a character boundary. The XML docs on `TextLine.FontName` list the
+faces CS2 ships; `Arial` and friends come from the client's OS and are not guaranteed.
+
+```csharp
+var texts = CoreApi.WorldText.ForPlugin(this);
+var id = texts.AddWorldText(TextPlacement.Wall,
+    new TextLine { Text = "Welcome", Color = Color.Gold, FontSize = 48 },
+    new Vector(0, 0, 128), new QAngle(0, 90, 0));
+// ...
+texts.RemoveAll(); // in OnCoreDetached
+```
+
+
+## Panorama HUD
+
+`sealed class NexusPanorama : IDisposable` → `PanoramaPanel Spawn(layoutPath, rootPanelId = "PanoramaRoot", revealClass = "open")`
+
+Drives a Panorama `custom_hud_layout` — a real UI on the client instead of center-HTML strings
+re-sent every tick. Writing into the layout goes through CounterStrikeSharp's own
+`CCSCustomHudLayout` API, so there are no signatures or gamedata to update after a CS2 patch.
+
+The layout itself is **not** sent by the server: it lives in a Workshop addon the server delivers
+(for example through MultiAddonManager), and the path names its compiled resource —
+`panorama/layout/custom_game/<name>.vxml_c`, note the `_c`. Author it invisible and reveal it with a
+class, because the entity shows its layout to every player the moment it spawns.
+
+| `PanoramaPanel` member | Description |
+|---|---|
+| `bool SetVariable(string name, string value)` | Write a dialog variable on the root panel (children inherit it). Unchanged values are skipped. |
+| `bool SetClass(string panelId, string className, bool enabled)` | Toggle a class on one panel of the layout. |
+| `void Show()` / `void Hide()` | Toggle the reveal class on the root; the stylesheet's transition does the fade. |
+| `bool IsVisible` | Whether `Show` is in effect. |
+| `event Action? Restored` | A round restart replaced the entity and everything set through the panel was painted onto the new one. Handle it only for what a repaint cannot reproduce, such as a running animation. |
+
+State is **server-wide**: every viewer sees the same card, and a player who joins later gets it in
+the entity's first snapshot. The entity is spawned on the first write (safe before a map is up),
+shared by every panel on the same layout, and re-spawned and repainted after a world reset.
+
+```csharp
+_panorama = new NexusPanorama(this);           // one per plugin
+_panel = _panorama.Spawn("panorama/layout/custom_game/my_hud.vxml_c");
+_panel.SetVariable("hud_timer", "1:23");
+_panel.Show();
+// ...
+_panorama.Dispose();                           // on unload
+```
 
 ---
 

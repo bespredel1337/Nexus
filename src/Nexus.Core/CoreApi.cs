@@ -52,6 +52,7 @@ public sealed class CoreApi : INexusCoreApi
 			Server.NextWorldUpdate(() => SafeEvent.Invoke(SeasonChanged, id, nameof(SeasonChanged), _plugin.Logger));
 	}
 
+	public Nexus.API.WorldText.INexusWorldTextProvider WorldText => _plugin.WorldTextRenderer.Provider;
 	public string ConnectionString => _db.ConnectionString;
 	public int CurrentSeasonId => _seasons.CurrentSeasonId;
 	public int ApiVersion => NexusCapabilities.ApiVersion;

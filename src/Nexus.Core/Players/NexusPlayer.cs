@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 besprede1 (github.com/bespredel1337)
+using System.Threading;
 using System.Collections.Concurrent;
 using System.Text.Json;
 using CounterStrikeSharp.API;
@@ -34,6 +35,13 @@ public sealed class NexusPlayer : INexusPlayer
 
 	/// <summary>true after disconnect — the controller must not be touched anymore.</summary>
 	internal volatile bool Disconnected;
+
+	/// <summary>
+	/// Steam has validated this SteamID (OnClientAuthorized). Sessions register earlier, at connect,
+	/// from the SteamID the client claims — so data is there at once — but nothing is written to
+	/// the database for them until this is set.
+	/// </summary>
+	internal volatile bool Validated;
 
 	/// <summary>true when the load was replayed for an already-connected player
 	/// (plugin hot-reload) — suppresses the join broadcast.</summary>

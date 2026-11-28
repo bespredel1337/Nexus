@@ -37,6 +37,9 @@ public abstract class NexusPluginBase : BasePlugin
 	private bool _coreAttached;
 	private IDisposable? _pendingReady;
 
+	/// <summary>Override for modules that can start without the core database.</summary>
+	protected virtual bool RequiresDatabaseReady => true;
+
 	// Subscription to NexusCore.CoreAvailable, kept so Unload can take it back off the static
 	// event (see Unload).
 	private Action<INexusCoreApi>? _coreAvailable;
@@ -130,10 +133,10 @@ public abstract class NexusPluginBase : BasePlugin
 		// has not run and every module handler already guards on CoreMissing, so keep it set.
 		CoreMissing = true;
 
-		if (!CoreApi.DatabaseReady)
+		if (RequiresDatabaseReady && !CoreApi.DatabaseReady)
 			Logger.LogInformation("Waiting for the Nexus.Core database before starting {Plugin}...", ModuleName);
 
-		var handle = CoreApi.WhenDatabaseReady(() =>
+		void AttachReady()
 		{
 			CoreMissing = false;
 			_coreAttached = true;
@@ -157,7 +160,13 @@ public abstract class NexusPluginBase : BasePlugin
 					+ "method load error, the shared Nexus.API.dll is older than this plugin — update "
 					+ "it and restart the server.", ModuleName);
 			}
-		});
+		}
+
+		IDisposable? handle = null;
+		if (RequiresDatabaseReady)
+			handle = CoreApi.WhenDatabaseReady(AttachReady);
+		else
+			AttachReady();
 
 		// Deferred (database still down): keep the handle so Unload can cancel the pending attach.
 		if (!_coreAttached)

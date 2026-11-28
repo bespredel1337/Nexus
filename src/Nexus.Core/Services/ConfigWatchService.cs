@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 besprede1 (github.com/bespredel1337)
+using System.Threading;
 using CounterStrikeSharp.API;
 using Microsoft.Extensions.Logging;
 

@@ -19,7 +19,7 @@ namespace Nexus.Core;
 public sealed partial class NexusCorePlugin : BasePlugin, IPluginConfig<CoreConfig>
 {
 	public override string ModuleName => "Nexus | Core";
-	public override string ModuleVersion => "1.1.0";
+	public override string ModuleVersion => "1.2.0";
 	public override string ModuleAuthor => "Nexus";
 	public override string ModuleDescription => "Modular core: players, database, seasons, placeholders, clan tags, event bus";
 
@@ -35,6 +35,7 @@ public sealed partial class NexusCorePlugin : BasePlugin, IPluginConfig<CoreConf
 	private PlayerSettingsService _playerSettings = null!;
 	private GeoIpService _geoIp = null!;
 	private CoreApi _api = null!;
+	internal Nexus.API.WorldText.WorldTextService WorldTextRenderer { get; private set; } = null!;
 	private DateTime _loadedAtUtc;
 
 	private CounterStrikeSharp.API.Modules.Timers.Timer? _savingTimer;
@@ -66,6 +67,7 @@ public sealed partial class NexusCorePlugin : BasePlugin, IPluginConfig<CoreConf
 
 	public override void Load(bool hotReload)
 	{
+		WorldTextRenderer = new Nexus.API.WorldText.WorldTextService(this);
 		_loadedAtUtc = DateTime.UtcNow;
 		_db = new DatabaseService(Config.Database);
 		_migrations = new MigrationRunner(_db, Logger);
@@ -94,6 +96,7 @@ public sealed partial class NexusCorePlugin : BasePlugin, IPluginConfig<CoreConf
 		RegisterAnnouncer();
 		RegisterCoreMenu();
 		RegisterChat();
+		RegisterChatGuard(hotReload);
 		// The clan tag opt-out setting is registered by ApplyClanTagConfig below, together
 		// with the timer — both exist only while the feature is enabled.
 
@@ -104,6 +107,22 @@ public sealed partial class NexusCorePlugin : BasePlugin, IPluginConfig<CoreConf
 			if (!_api.DatabaseReady)
 				return;
 			_playerManager.OnAuthorized(slot, steamId.SteamId64);
+		});
+
+		// Steam validates the SteamID seconds after the client is in on a fast reconnect, so the
+		// session registers at connect from the claimed SteamID (see PlayerManager.OnConnected).
+		// connect_full covers an engine that had not filled the SteamID yet at put-in-server.
+		RegisterListener<Listeners.OnClientPutInServer>(slot =>
+		{
+			if (_api.DatabaseReady)
+				_playerManager.OnConnected(slot);
+		});
+
+		RegisterEventHandler<EventPlayerConnectFull>((@event, _) =>
+		{
+			if (_api.DatabaseReady && @event.Userid is { IsValid: true } controller)
+				_playerManager.OnConnected(controller.Slot);
+			return HookResult.Continue;
 		});
 
 		// The gamerules entity is recreated every map, so the cached handle and pin state
@@ -458,6 +477,7 @@ public sealed partial class NexusCorePlugin : BasePlugin, IPluginConfig<CoreConf
 		// After the modules have detached: the capability now resolves to null, so anything
 		// looking the core up sees "not installed" rather than this dead instance.
 		NexusCore.WithdrawCore(_api);
+		WorldTextRenderer.Dispose();
 
 		_geoIp.Dispose();
 	}

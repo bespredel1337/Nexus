@@ -10,6 +10,9 @@ namespace Nexus.API;
 /// </summary>
 public interface INexusCoreApi
 {
+	/// <summary>Shared owner-scoped world text renderer. Game thread only.</summary>
+	WorldText.INexusWorldTextProvider WorldText { get; }
+
 	/// <summary>MySQL connection string (modules own their tables themselves).</summary>
 	string ConnectionString { get; }
 
@@ -191,5 +194,5 @@ public static class NexusCapabilities
 	/// <summary>INexusVipApi, published by the Vip module (absent when it is not installed).</summary>
 	public const string Vip = "nexus:vip";
 
-	public const int ApiVersion = 7;
+	public const int ApiVersion = 8;
 }
